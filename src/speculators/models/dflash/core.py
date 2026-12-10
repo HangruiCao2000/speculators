@@ -23,10 +23,9 @@ from speculators.models.dflash.utils import (
     select_anchors,
 )
 from speculators.models.utils import (
-    _verifier_model_type,
+    build_verifier_final_norm,
     conditional_torch_compile,
     resolve_target_layer_ids,
-    resolve_verifier_norm_class,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,20 +96,9 @@ class DFlashDraftModel(DraftVocabMixin, SpeculatorModel):
         self.uses_sliding_window_attn = bool(sliding_layers)
         self.uses_full_attn = len(sliding_layers) < len(self.layers)
 
-        speculators_config = config.speculators_config
-        verifier_path = (
-            speculators_config.verifier.name_or_path if speculators_config else None
+        self.verifier_norm, self._verifier_norm_prefix = build_verifier_final_norm(
+            config, tl_config.hidden_size, tl_config.rms_norm_eps
         )
-        if verifier_path and _verifier_model_type(verifier_path) in {
-            "nemotron_parse",
-            "nemotron_parse_text",
-        }:
-            self.verifier_norm = nn.LayerNorm(tl_config.hidden_size)
-        else:
-            self.verifier_norm = resolve_verifier_norm_class(config)(
-                tl_config.hidden_size,
-                eps=tl_config.rms_norm_eps,  # type: ignore[arg-type]
-            )
         self.verifier_norm.requires_grad_(False)
         self.block_size = config.block_size
 
@@ -214,11 +202,7 @@ class DFlashDraftModel(DraftVocabMixin, SpeculatorModel):
         self._load_verifier_weights(
             overwrite_embed_tokens=True,
             overwrite_lm_head=not self.use_draft_vocab,
-            verifier_norm_prefix=(
-                "decoder.layer_norm"
-                if isinstance(self.verifier_norm, nn.LayerNorm)
-                else "model.norm"
-            ),
+            verifier_norm_prefix=self._verifier_norm_prefix,
         )
 
     @classmethod

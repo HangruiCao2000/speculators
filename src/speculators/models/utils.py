@@ -4,6 +4,7 @@ from copy import deepcopy
 from functools import cache, partial
 
 import torch
+from torch import nn
 from transformers import AutoConfig, PretrainedConfig
 from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
 from transformers.models.qwen3.modeling_qwen3 import Qwen3RMSNorm
@@ -77,14 +78,15 @@ def _verifier_model_type(name_or_path: str) -> str | None:
     return model_type
 
 
-def uses_gemma_style_final_norm(config) -> bool:
-    """Whether the verifier's final norm applies gain ``1 + w`` (not ``w``)."""
+def _config_verifier_model_type(config) -> str | None:
     verifier = getattr(getattr(config, "speculators_config", None), "verifier", None)
     name_or_path = getattr(verifier, "name_or_path", None)
-    if not name_or_path:
-        return False
-    model_type = _verifier_model_type(name_or_path)
-    return model_type is not None and model_type in GEMMA_STYLE_FINAL_NORM_MODEL_TYPES
+    return _verifier_model_type(name_or_path) if name_or_path else None
+
+
+def uses_gemma_style_final_norm(config) -> bool:
+    """Whether the verifier's final norm applies gain ``1 + w`` (not ``w``)."""
+    return _config_verifier_model_type(config) in GEMMA_STYLE_FINAL_NORM_MODEL_TYPES
 
 
 def resolve_verifier_norm_class(config) -> type:
@@ -98,6 +100,16 @@ def resolve_verifier_norm_class(config) -> type:
     if uses_gemma_style_final_norm(config):
         return Gemma3RMSNorm
     return Qwen3RMSNorm
+
+
+def build_verifier_final_norm(
+    config, hidden_size: int, rms_norm_eps: float | None
+) -> tuple[nn.Module, str]:
+    """Build the verifier's final norm and resolve its checkpoint prefix."""
+    if _config_verifier_model_type(config) in {"nemotron_parse", "nemotron_parse_text"}:
+        return nn.LayerNorm(hidden_size), "decoder.layer_norm"
+    rms_norm = resolve_verifier_norm_class(config)
+    return rms_norm(hidden_size, eps=rms_norm_eps), "model.norm"
 
 
 def conditional_torch_compile(func=None, *args, **kwargs):

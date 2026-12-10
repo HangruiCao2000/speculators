@@ -343,6 +343,8 @@ def test_parse_verifier_reconstructs_affine_final_norm(
     }
     if has_bias:
         tensors["decoder.layer_norm.bias"] = bias
+    else:
+        tensors["vision.decoder.layer_norm.bias"] = bias
     save_file(tensors, verifier / "model.safetensors")
     model = DFlash2DraftModel(config)
     if not has_bias:

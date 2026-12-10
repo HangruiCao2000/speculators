@@ -156,15 +156,21 @@ class DraftVocabMixin(nn.Module):
         # Determine which weights to load based on model attributes
         weights_to_load = ["embed_tokens.weight", "lm_head.weight"]
         verifier_norm = getattr(self, "verifier_norm", None)
-        norm_keys = {"weight": f"{verifier_norm_prefix}.weight"}
-        if verifier_norm is not None:
+        norm_keys: dict[str, str] = {}
+        if getattr(verifier_norm, "weight", None) is not None:
+            norm_keys["weight"] = f"{verifier_norm_prefix}.weight"
             if getattr(verifier_norm, "bias", None) is not None:
                 norm_keys["bias"] = f"{verifier_norm_prefix}.bias"
             weights_to_load.extend(norm_keys.values())
 
+        # Load both affine tensors from the same explicit checkpoint prefix.
+        load_options = (
+            {"exact_names": tuple(norm_keys.values())} if "bias" in norm_keys else {}
+        )
         verifier_weights = load_model_layers(
             weights_to_load,
             verifier_config.name_or_path,
+            **load_options,
         )
 
         embed_tokens_weight = verifier_weights["embed_tokens.weight"]
@@ -201,7 +207,7 @@ class DraftVocabMixin(nn.Module):
         )
 
         # Load verifier norm weights if the model has verifier_norm
-        if verifier_norm is not None:
+        if verifier_norm is not None and norm_keys:
             norm_state = {
                 name: verifier_weights[key]
                 for name, key in norm_keys.items()
