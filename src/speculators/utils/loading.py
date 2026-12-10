@@ -1,4 +1,5 @@
 import json
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +94,7 @@ def list_checkpoint_keys(checkpoint_dir: str | Path) -> list[str]:
 
 
 def load_model_layers(
-    layer_names: list[str], model_path: str
+    layer_names: list[str], model_path: str, *, exact_names: Collection[str] = ()
 ) -> dict[str, torch.Tensor]:
     """
     Load one or more named tensors from a HF repo using safetensors shards.
@@ -103,6 +104,7 @@ def load_model_layers(
     ["model.embed_tokens.weight", "lm_head.weight"]
     :param model_path: either a local directory of huggingface model
     containing model.safetensors.index
+    :param exact_names: requested names that must match literal checkpoint keys
     :return: dict mapping input names/patterns to loaded tensors
     """
     # download the index file or build weight map for single-file models
@@ -124,7 +126,10 @@ def load_model_layers(
     # Resolve names: try exact match, then suffix match, then known aliases
     name_to_key = {}  # Maps input name to actual checkpoint key
     for name in layer_names:
-        key = _resolve_key(name, weight_map)
+        if name in exact_names:
+            key = name if name in weight_map else None
+        else:
+            key = _resolve_key(name, weight_map)
         if key:
             name_to_key[name] = key
         else:

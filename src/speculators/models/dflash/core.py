@@ -23,9 +23,9 @@ from speculators.models.dflash.utils import (
     select_anchors,
 )
 from speculators.models.utils import (
+    build_verifier_final_norm,
     conditional_torch_compile,
     resolve_target_layer_ids,
-    resolve_verifier_norm_class,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,11 +96,10 @@ class DFlashDraftModel(DraftVocabMixin, SpeculatorModel):
         self.uses_sliding_window_attn = bool(sliding_layers)
         self.uses_full_attn = len(sliding_layers) < len(self.layers)
 
-        self.verifier_norm = resolve_verifier_norm_class(config)(
-            config.transformer_layer_config.hidden_size,
-            eps=config.transformer_layer_config.rms_norm_eps,  # type: ignore[arg-type]
+        self.verifier_norm, self._verifier_norm_prefix = build_verifier_final_norm(
+            config, tl_config.hidden_size, tl_config.rms_norm_eps
         )
-        self.verifier_norm.weight.requires_grad = False
+        self.verifier_norm.requires_grad_(False)
         self.block_size = config.block_size
 
         # Warn if using DFlash with sample_from_anchor=True (may not be supported)
@@ -123,6 +122,9 @@ class DFlashDraftModel(DraftVocabMixin, SpeculatorModel):
         keys_to_ignore_on_load_missing = list(
             type(self)._keys_to_ignore_on_load_missing  # noqa: SLF001
         )
+        if getattr(self.verifier_norm, "bias", None) is not None:
+            keys_to_ignore_on_save.append("verifier_norm.bias")
+            keys_to_ignore_on_load_missing.append("verifier_norm.bias")
         keys_to_ignore_on_save.append("embed_tokens.weight")
         if not self.use_draft_vocab:
             keys_to_ignore_on_save.append("lm_head.weight")
@@ -200,6 +202,7 @@ class DFlashDraftModel(DraftVocabMixin, SpeculatorModel):
         self._load_verifier_weights(
             overwrite_embed_tokens=True,
             overwrite_lm_head=not self.use_draft_vocab,
+            verifier_norm_prefix=self._verifier_norm_prefix,
         )
 
     @classmethod

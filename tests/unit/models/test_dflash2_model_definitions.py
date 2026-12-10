@@ -1,10 +1,12 @@
 """Unit tests for DFlash2 convolution and candidate selection."""
 
+import json
 from typing import Any
 
 import pytest
 import torch
-from safetensors.torch import load_file
+from huggingface_hub import constants
+from safetensors.torch import load_file, save_file
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Config
 
 from speculators import SpeculatorModelConfig, SpeculatorsConfig, VerifierConfig
@@ -283,6 +285,90 @@ def test_model_uses_canonical_checkpoint_keys(tmp_path):
     assert "candidate_selector.successor_codebook" in state_keys
     assert "candidate_selector.hidden_projection.weight" in state_keys
     assert "candidate_selector.predecessor_codebook.weight" not in state_keys
+
+
+@pytest.mark.parametrize(
+    ("source", "has_bias"),
+    [("local", True), ("hub", True), ("hub", False)],
+    ids=["local", "hub", "hub-missing-bias"],
+)
+def test_parse_verifier_reconstructs_affine_final_norm(
+    tmp_path, monkeypatch, source, has_bias
+):
+    """A cached Hub ID and a local directory produce the same teacher logits."""
+    verifier = tmp_path / "verifier"
+    name_or_path = str(verifier)
+    if source == "hub":
+        name_or_path = "nvidia/Nemotron-3.5-Parse"
+        cache = tmp_path / "hub"
+        repo = cache / "models--nvidia--Nemotron-3.5-Parse"
+        revision = "a" * 40
+        verifier = repo / "snapshots" / revision
+        (repo / "refs").mkdir(parents=True)
+        (repo / "refs" / "main").write_text(revision, encoding="utf-8")
+        monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+        monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+
+    config = _tiny_config(
+        speculators_config=SpeculatorsConfig(
+            algorithm="dflash2",
+            proposal_methods=[GreedyTokenProposalConfig(speculative_tokens=3)],
+            default_proposal_method="greedy",
+            verifier=VerifierConfig(
+                name_or_path=name_or_path,
+                architectures=["RadioMBartPrefixForCausalLM"],
+            ),
+        )
+    )
+    width = config.transformer_layer_config.hidden_size
+    vocab_size = config.transformer_layer_config.vocab_size
+    verifier.mkdir(parents=True)
+    (verifier / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "nemotron_parse",
+                "decoder": {"model_type": "nemotron_parse_text", "d_model": width},
+            }
+        ),
+        encoding="utf-8",
+    )
+    generator = torch.Generator().manual_seed(0)
+    embedding = torch.randn(vocab_size, width, generator=generator)
+    weight = torch.linspace(0.2, 1.8, width)
+    bias = torch.linspace(-0.9, 0.4, width)
+    tensors = {
+        "decoder.embed_tokens.weight": embedding,
+        "decoder.layer_norm.weight": weight,
+        "decoder.layers.0.final_layer_norm.weight": torch.ones(width),
+    }
+    if has_bias:
+        tensors["decoder.layer_norm.bias"] = bias
+    else:
+        tensors["vision.decoder.layer_norm.bias"] = bias
+    save_file(tensors, verifier / "model.safetensors")
+    model = DFlash2DraftModel(config)
+    if not has_bias:
+        with pytest.raises(ValueError, match=r"decoder\.layer_norm\.bias"):
+            model.load_verifier_weights()
+        return
+    model.load_verifier_weights()
+    hidden = torch.randn(12, width, generator=generator) + 1
+    expected = torch.nn.functional.linear(
+        torch.nn.functional.layer_norm(hidden, (width,), weight, bias), embedding
+    )
+    torch.testing.assert_close(
+        model.verifier_lm_head(model.verifier_norm(hidden)), expected
+    )
+    assert not any(param.requires_grad for param in model.verifier_norm.parameters())
+
+    draft = tmp_path / "draft"
+    model.save_pretrained(draft)
+    saved = load_file(draft / "model.safetensors")
+    assert not any(key.startswith("verifier_norm.") for key in saved)
+    loaded = DFlash2DraftModel.from_pretrained(draft, local_files_only=True)
+    torch.testing.assert_close(
+        loaded.verifier_lm_head(loaded.verifier_norm(hidden)), expected
+    )
 
 
 def test_config_round_trip_preserves_dflash2_contract(tmp_path):

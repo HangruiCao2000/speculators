@@ -129,6 +129,7 @@ class DraftVocabMixin(nn.Module):
         *,
         overwrite_embed_tokens: bool = False,
         overwrite_lm_head: bool = False,
+        verifier_norm_prefix: str = "model.norm",
     ) -> None:
         """Load verifier model weights (embeddings, lm_head, etc.).
 
@@ -154,12 +155,22 @@ class DraftVocabMixin(nn.Module):
 
         # Determine which weights to load based on model attributes
         weights_to_load = ["embed_tokens.weight", "lm_head.weight"]
-        if hasattr(self, "verifier_norm"):
-            weights_to_load.append("model.norm.weight")
+        verifier_norm = getattr(self, "verifier_norm", None)
+        norm_keys: dict[str, str] = {}
+        if getattr(verifier_norm, "weight", None) is not None:
+            norm_keys["weight"] = f"{verifier_norm_prefix}.weight"
+            if getattr(verifier_norm, "bias", None) is not None:
+                norm_keys["bias"] = f"{verifier_norm_prefix}.bias"
+            weights_to_load.extend(norm_keys.values())
 
+        # Load both affine tensors from the same explicit checkpoint prefix.
+        load_options = (
+            {"exact_names": tuple(norm_keys.values())} if "bias" in norm_keys else {}
+        )
         verifier_weights = load_model_layers(
             weights_to_load,
             verifier_config.name_or_path,
+            **load_options,
         )
 
         embed_tokens_weight = verifier_weights["embed_tokens.weight"]
@@ -196,8 +207,22 @@ class DraftVocabMixin(nn.Module):
         )
 
         # Load verifier norm weights if the model has verifier_norm
-        if hasattr(self, "verifier_norm"):
-            if "model.norm.weight" not in verifier_weights:
+        if verifier_norm is not None and norm_keys:
+            norm_state = {
+                name: verifier_weights[key]
+                for name, key in norm_keys.items()
+                if key in verifier_weights
+            }
+            if len(norm_state) == len(norm_keys):
+                verifier_norm.load_state_dict(norm_state)
+            elif "bias" in norm_keys:
+                missing_keys = ", ".join(
+                    key for name, key in norm_keys.items() if name not in norm_state
+                )
+                raise ValueError(
+                    f"Missing verifier final LayerNorm tensors: {missing_keys}"
+                )
+            else:
                 warnings.warn(
                     f"Could not find final norm weights in "
                     f"{verifier_config.name_or_path}. "
@@ -205,17 +230,14 @@ class DraftVocabMixin(nn.Module):
                     UserWarning,
                     stacklevel=2,
                 )
-            else:
-                verifier_norm_sd = {"weight": verifier_weights["model.norm.weight"]}
-                self.verifier_norm.load_state_dict(verifier_norm_sd)  # type: ignore[union-attr]
 
         # HF's from_pretrained resets requires_grad=True on all parameters.
         # Re-freeze verifier weights that should never be trained.
         self.embed_tokens.weight.requires_grad_(False)
         self.lm_head.weight.requires_grad_(False)
         self.verifier_lm_head.weight.requires_grad_(False)
-        if hasattr(self, "verifier_norm"):
-            self.verifier_norm.weight.requires_grad_(False)  # type: ignore[union-attr]
+        if verifier_norm is not None:
+            verifier_norm.requires_grad_(False)
 
 
 class SpeculatorModel(ClassRegistryMixin, PreTrainedModel):  # type: ignore[misc]
