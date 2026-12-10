@@ -35,6 +35,8 @@ Validation reports clearly separated unary candidate recall and target mass, tea
 
 DFlash2 currently requires the full verifier vocabulary. Pruned draft vocabularies are rejected because current serving implementations select candidates before any draft-to-target vocabulary mapping.
 
+For Nemotron-3.5-Parse, DFlash2 reconstructs training targets using the verifier's final LayerNorm, including its bias. The verifier can be specified as a Hub model ID or a local checkpoint directory.
+
 This experimental implementation directly trains full-vocabulary predecessor and successor codebooks. That is an expanded free-codebook parameterization: the public checkpoint format contains materialized codebooks, but the public sources do not disclose whether those tensors were free parameters during training. In particular, this prototype should not be interpreted as reproducing the selector parameter count reported in the DFlash2 blog.
 
 ## Key Parameters
